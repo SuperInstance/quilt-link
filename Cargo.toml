@@ -1,0 +1,14 @@
+[package]
+name = "quilt-link"
+version = "0.1.0"
+edition = "2021"
+authors = ["SuperInstance"]
+description = ".qm module linker for the Quilt polyformalism — catches dangling links and dependency cycles at compile time"
+license = "MIT"
+repository = "https://github.com/SuperInstance/quilt-link"
+documentation = "https://docs.rs/quilt-link"
+readme = "README.md"
+keywords = ["quilt", "linker", "cell-graph", "validation", "polyformalism"]
+categories = ["development-tools", "data-structures"]
+
+[dependencies]
