@@ -18,6 +18,10 @@ TICK dt
 # comments allowed
 ```
 
+A comment is a `#` at the start of a line or after a space, outside double
+quotes. A `BIND` value is the rest of the line. Both ends of a `LINK` must be
+bound, and extra arguments are an error.
+
 ## What the linker catches
 
 - **DanglingLinkError** — a LINK points to a name no module BINDs
@@ -50,6 +54,13 @@ assert!(report.is_clean());
 | 2 | quilt-types | Typed declarations |
 | 3 | **quilt-link** | This crate — .qm linker |
 | 4 | quilt-opt | Algebraic optimizer |
+
+## Version history
+
+| Version | Released | What changed |
+|---|---|---|
+| 0.2.0 | see crates.io | Stricter parsing: comments, spacing and full values. Unbound link sources and dropped binds are reported. |
+| 0.1.0 | see crates.io | First release. |
 
 ## License
 
