@@ -76,7 +76,9 @@ impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DanglingLink(msg) => write!(f, "dangling link: {msg}"),
-            Self::Cycle(path) => write!(f, "dependency cycle: {} -> {}", path.join(" -> "), path[0]),
+            Self::Cycle(path) => {
+                write!(f, "dependency cycle: {} -> {}", path.join(" -> "), path[0])
+            }
             Self::DuplicateBind(name, mod_a, mod_b) => {
                 write!(f, "duplicate BIND: {name} in both {mod_a} and {mod_b}")
             }
@@ -129,7 +131,8 @@ impl Module {
 
     /// Add a LINK declaration.
     pub fn link(&mut self, from: &str, to: &str, relation: &str) -> &mut Self {
-        self.links.push((from.to_string(), to.to_string(), relation.to_string()));
+        self.links
+            .push((from.to_string(), to.to_string(), relation.to_string()));
         self
     }
 
@@ -388,7 +391,7 @@ pub fn transitive_closure(report: &LinkReport) -> HashMap<String, Vec<String>> {
             None => continue,
         };
         for i in &keys {
-            if deps.get(i).map_or(false, |d| d.contains(k)) {
+            if deps.get(i).is_some_and(|d| d.contains(k)) {
                 if let Some(d) = deps.get_mut(i) {
                     for dep in &k_deps {
                         d.insert(dep.clone());
@@ -399,11 +402,13 @@ pub fn transitive_closure(report: &LinkReport) -> HashMap<String, Vec<String>> {
     }
 
     deps.into_iter()
-        .map(|(k, v)| (k, {
-            let mut sorted: Vec<String> = v.into_iter().collect();
-            sorted.sort();
-            sorted
-        }))
+        .map(|(k, v)| {
+            (k, {
+                let mut sorted: Vec<String> = v.into_iter().collect();
+                sorted.sort();
+                sorted
+            })
+        })
         .collect()
 }
 
@@ -680,7 +685,9 @@ BIND b 2
     #[test]
     fn render_report_clean() {
         let mut a = Module::new("demo");
-        a.bind("hello", "1").bind("world", "2").link("hello", "world", "depends_on");
+        a.bind("hello", "1")
+            .bind("world", "2")
+            .link("hello", "world", "depends_on");
         let report = link_modules(&[a], true).unwrap();
         let text = render_report(&report);
         assert!(text.contains("Quilt Module Link Report"));
