@@ -160,6 +160,32 @@ impl Module {
 // Parser
 // ---------------------------------------------------------------------------
 
+/// Cut a comment: a `#` at the start of the line or after white space, unless
+/// it is inside double quotes.
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut after_space = true;
+    for (i, c) in line.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == '#' && after_space && !quoted {
+            return &line[..i];
+        }
+        after_space = c.is_whitespace();
+    }
+    line
+}
+
+fn after_two_words(line: &str) -> &str {
+    let mut rest = line;
+    for _ in 0..2 {
+        rest = rest.trim_start();
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        rest = &rest[end..];
+    }
+    rest.trim()
+}
+
 /// Parse a .qm source string into a Module.
 ///
 /// The `source_name` is used in error messages (typically the file path).
@@ -173,11 +199,11 @@ pub fn parse_qm(source_name: &str, src: &str) -> Result<Module, LinkError> {
     let mut module = Module::new(&name);
 
     for (lineno, raw) in src.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
             continue;
         }
-        let tokens: Vec<&str> = line.splitn(4, char::is_whitespace).collect();
+        let tokens: Vec<&str> = line.split_whitespace().collect();
         if tokens.len() < 2 {
             return Err(LinkError::Parse(format!(
                 "{source_name}:{}: too few tokens: {raw:?}",
@@ -185,9 +211,22 @@ pub fn parse_qm(source_name: &str, src: &str) -> Result<Module, LinkError> {
             )));
         }
         let op = tokens[0].to_uppercase();
+        let most = match op.as_str() {
+            "LINK" | "EFFECT" => 4,
+            "VIEW" => 3,
+            "TICK" => 2,
+            _ => usize::MAX,
+        };
+        if tokens.len() > most {
+            return Err(LinkError::Parse(format!(
+                "{source_name}:{}: too many arguments for {op}: {raw:?}",
+                lineno + 1
+            )));
+        }
         match op.as_str() {
             "BIND" => {
-                let value = tokens.get(2).copied().unwrap_or("");
+                // The value is the rest of the line, spaces and all.
+                let value = after_two_words(line);
                 module.bind(tokens[1], value);
             }
             "LINK" => {
@@ -225,6 +264,12 @@ pub fn parse_qm(source_name: &str, src: &str) -> Result<Module, LinkError> {
                         tokens[1]
                     ))
                 })?;
+                if !dt.is_finite() {
+                    return Err(LinkError::Parse(format!(
+                        "{source_name}:{}: TICK dt must be finite",
+                        lineno + 1
+                    )));
+                }
                 module.tick(dt);
             }
             _ => {
@@ -307,8 +352,11 @@ pub fn link_modules(modules: &[Module], strict: bool) -> Result<LinkReport, Link
     // Pass 1: register all BINDs.
     for m in modules {
         for (name, value) in &m.binds {
-            if let Some((existing_mod, _)) = report.all_binds.get(name) {
-                if strict && existing_mod != &m.name {
+            if let Some((existing_mod, existing)) = report.all_binds.get_mut(name) {
+                if existing_mod == &m.name {
+                    // Binding again in one module is allowed: the last wins.
+                    existing.clone_from(value);
+                } else {
                     let err = LinkError::DuplicateBind(
                         name.clone(),
                         existing_mod.clone(),
@@ -330,6 +378,16 @@ pub fn link_modules(modules: &[Module], strict: bool) -> Result<LinkReport, Link
     // Pass 2: resolve all LINKs.
     for m in modules {
         for (from, to, relation) in &m.links {
+            if !report.all_binds.contains_key(from) {
+                let err = LinkError::DanglingLink(format!(
+                    "DANGLING LINK in {}: source {from} of --{relation}--> {to} is not BIND'd anywhere",
+                    m.name
+                ));
+                if strict {
+                    return Err(err);
+                }
+                report.errors.push(err);
+            }
             if let Some((to_mod, _)) = report.all_binds.get(to) {
                 report.all_links.push(ResolvedLink {
                     from_module: m.name.clone(),
@@ -705,3 +763,96 @@ BIND b 2
         assert!(text.contains("DANGLING LINK"));
     }
 }
+
+#[cfg(test)]
+mod reader_fault_tests {
+    use super::*;
+
+    fn parse(src: &str) -> Module {
+        parse_qm("m.qm", src).unwrap()
+    }
+
+    #[test]
+    fn trailing_comment_does_not_hide_a_cycle() {
+        let m = parse("BIND a 1\nBIND b 2\nLINK a b depends_on\nLINK b a depends_on # back");
+        assert!(matches!(link_modules(&[m], true), Err(LinkError::Cycle(_))));
+    }
+
+    #[test]
+    fn link_source_must_be_bound() {
+        let m = parse("BIND b 2\nLINK ghost b depends_on");
+        assert!(!link_modules(&[m], false).unwrap().is_clean());
+    }
+
+    #[test]
+    fn repeated_spaces_and_tabs_separate_one_argument() {
+        let m = parse("LINK a  b \t depends_on");
+        assert_eq!(m.links, vec![("a".into(), "b".into(), "depends_on".into())]);
+    }
+
+    #[test]
+    fn bind_keeps_the_whole_value() {
+        let m = parse("BIND msg hello  world # note\nBIND c \"a # b\"\nBIND hex a#f");
+        let values: Vec<&str> = m.binds.iter().map(|b| b.1.as_str()).collect();
+        assert_eq!(values, ["hello  world", "\"a # b\"", "a#f"]);
+    }
+
+    #[test]
+    fn extra_arguments_and_bad_ticks_are_errors() {
+        for bad in [
+            "LINK a b depends_on x",
+            "EFFECT a b c d",
+            "VIEW a b c",
+            "TICK 1 2",
+            "TICK nan",
+        ] {
+            assert!(parse_qm("m.qm", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_bind_is_reported() {
+        let a = parse_qm("a.qm", "BIND x 1").unwrap();
+        let b = parse_qm("b.qm", "BIND x 2").unwrap();
+        assert!(!link_modules(&[a, b], false).unwrap().is_clean());
+        let same = parse("BIND x 1\nBIND x 2");
+        let report = link_modules(&[same], false).unwrap();
+        assert_eq!(report.all_binds["x"].1, "2");
+    }
+
+    #[test]
+    fn cycles_match_a_plain_closure() {
+        let mut seed = 9u64;
+        let mut next = move |m: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((seed >> 33) % m) as usize
+        };
+        for _ in 0..2000 {
+            let n = 1 + next(5);
+            let mut m = Module::new("m");
+            let mut reach = vec![vec![false; n]; n];
+            for i in 0..n {
+                m.bind(&i.to_string(), "v");
+            }
+            for _ in 0..next(7) {
+                let (a, b) = (next(n as u64), next(n as u64));
+                m.link(&a.to_string(), &b.to_string(), "depends_on");
+                reach[a][b] = true;
+            }
+            for k in 0..n {
+                for i in 0..n {
+                    for j in 0..n {
+                        reach[i][j] |= reach[i][k] && reach[k][j];
+                    }
+                }
+            }
+            let cyclic = (0..n).any(|i| reach[i][i]);
+            let report = link_modules(&[m], false).unwrap();
+            assert_eq!(!report.is_clean(), cyclic);
+        }
+    }
+}
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
